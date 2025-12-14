@@ -1,0 +1,91 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:15
+    container_name: fp_postgres
+    environment:
+      POSTGRES_USER: mlflow
+      POSTGRES_PASSWORD: mlflow
+      POSTGRES_DB: mlflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mlflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mlflow:
+    build:
+      context: .
+      dockerfile: ./Dockerfile.mlflow
+    container_name: fp_mlflow
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: >
+      mlflow server
+      --backend-store-uri postgresql://mlflow:mlflow@postgres:5432/mlflow
+      --artifacts-destination /mlflow/artifacts
+      --host 0.0.0.0
+      --port 5010
+    ports:
+      - "5010:5010"
+    volumes:
+      - mlflow_artifacts:/mlflow/artifacts
+    environment:
+      # (opcional, solo informativo)
+      MLFLOW_TRACKING_URI: http://localhost:5010
+
+  airflow:
+    build:
+      context: .
+      dockerfile: ./Dockerfile
+    container_name: fp_airflow
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mlflow:
+        condition: service_started
+    ports:
+      - "8080:8080"
+
+    # 🔑 CLAVE: mapear localhost del contenedor al host
+    extra_hosts:
+      - "localhost:host-gateway"
+
+    environment:
+      # Conexión a Postgres
+      AIRFLOW_CONN_POSTGRES_DEFAULT: postgresql://mlflow:mlflow@postgres:5432/mlflow
+
+      # ✅ CLAVE: Airflow llama a MLflow por localhost
+      MLFLOW_TRACKING_URI: http://localhost:5010
+
+      # Experimento MLflow
+      EXPERIMENT_NAME: BreastCancerClassifier
+
+      # Configuración Airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__FERNET_KEY: "7qz8j6P3qv8pC8o8y2mB0eQe2L8u9o0j6oY1c8cC0bE="
+      RATELIMIT_STORAGE_URI: memory://
+
+    volumes:
+      - ./dags:/opt/airflow/dags:ro
+
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8080/health')\""
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  pgdata:
+  mlflow_artifacts:
